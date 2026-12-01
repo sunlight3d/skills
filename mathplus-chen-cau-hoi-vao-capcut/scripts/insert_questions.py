@@ -62,14 +62,26 @@ def get_docx(src):
 
 
 def card_html(q, fs, inline_limit):
-    stmt = f'<div><span class="lab">Câu {q["num"]}.</span> {q["statement"]}</div>'
+    stmt_plain = len(re.sub(r"<[^>]+>", "", q["statement"]))
     parts = q["parts"]
-    plain_len = sum(len(re.sub(r"<[^>]+>", "", p)) for p in parts)
-    if 1 < len(parts) <= 3 and plain_len <= inline_limit:
+    plain_lens = [len(re.sub(r"<[^>]+>", "", p)) for p in parts]
+    total_chars = stmt_plain + sum(plain_lens)
+    # Tự co nhẹ cỡ chữ nếu đề quá dài (vd Câu 9 > 350 ký tự) để tránh che chữ dưới bảng
+    if total_chars >= 350 and fs >= 28:
+        eff_fs = max(24, fs - 4)
+    elif total_chars >= 310 and fs >= 28:
+        eff_fs = max(25, fs - 2)
+    else:
+        eff_fs = fs
+    stmt = f'<div><span class="lab">Câu {q["num"]}.</span> {q["statement"]}</div>'
+    if 1 < len(parts) <= 3 and (sum(plain_lens) <= inline_limit or total_chars >= 350):
         body = '<div class="part">' + "".join(f'<span class="ip">{p}</span>' for p in parts) + "</div>"
+    elif len(parts) == 3 and (plain_lens[1] + plain_lens[2]) <= inline_limit:
+        body = (f'<div class="part">{parts[0]}</div>'
+                f'<div class="part"><span class="ip">{parts[1]}</span><span class="ip">{parts[2]}</span></div>')
     else:
         body = "".join(f'<div class="part">{p}</div>' for p in parts)
-    return (f'<!DOCTYPE html><html><head><meta charset="utf-8"><style>{CSS % {"fs": fs}}</style></head>'
+    return (f'<!DOCTYPE html><html><head><meta charset="utf-8"><style>{CSS % {"fs": eff_fs}}</style></head>'
             f'<body><div class="wrap"><div class="card">{stmt}{body}</div></div></body></html>')
 
 
@@ -120,6 +132,7 @@ def main():
     ap.add_argument("--font-size", type=int, default=29)
     ap.add_argument("--inline-limit", type=int, default=150, help="Tổng ký tự tối đa để xếp a), b) cùng 1 dòng")
     ap.add_argument("--out-dir", help="Thư mục lưu ảnh overlay (mặc định <thư mục video>/overlays)")
+    ap.add_argument("--keep-existing", action="store_true", help="Giữ nguyên các overlay đã chèn; bỏ qua khoảng thời gian đã có ảnh")
     ap.add_argument("--render-only", action="store_true", help="Chỉ tạo ảnh overlay, không sửa CapCut")
     ap.add_argument("--no-restart", action="store_true", help="Không mở lại CapCut sau khi xong")
     a = ap.parse_args()
@@ -136,7 +149,7 @@ def main():
         die("Không tìm thấy câu hỏi nào trong file Word")
     log(f"📄 Tìm thấy {len(questions)} câu: {[q['num'] for q in questions]}")
 
-    proj = a.project if os.path.isdir(a.project) else os.path.join(DRAFTS, a.project)
+    proj = a.project if os.path.exists(os.path.join(a.project, "draft_info.json")) else os.path.join(DRAFTS, a.project)
     info_p = os.path.join(proj, "draft_info.json")
     if not os.path.exists(info_p):
         die(f"Không thấy dự án CapCut: {proj}")
@@ -193,21 +206,51 @@ def main():
         draft = json.load(f)  # đọc lại sau khi CapCut đã lưu/thoát
     mats = draft["materials"]
 
-    # gỡ overlay cũ (idempotent)
-    old = {v["id"] for v in mats["videos"] if v.get("type") == "photo" and str(v.get("material_name", "")).startswith("cau_")}
-    drop_refs = set()
-    for t in draft["tracks"]:
-        keep = []
-        for s in t["segments"]:
-            if s["material_id"] in old:
-                drop_refs.update(s.get("extra_material_refs", []))
+    old = set()
+    existing_track = None
+    existing_spans = []
+    vids_now = {v["id"]: v for v in mats["videos"]}
+    if a.keep_existing:
+        for t in draft["tracks"]:
+            if t["id"] != main_track["id"] and t["type"] == "video" and any(
+                vids_now.get(s["material_id"], {}).get("type") == "photo" for s in t["segments"]
+            ):
+                existing_track = t
+                for s in t["segments"]:
+                    tr = s["target_timerange"]
+                    existing_spans.append((tr["start"], tr["start"] + tr["duration"]))
+                break
+        filtered = []
+        for n, st, en in intervals:
+            for est, een in existing_spans:
+                if abs(st - een) <= 100_000:
+                    st = een
+            if any(min(en, een) - max(st, est) > 100_000 for est, een in existing_spans):
+                log(f"⏭  Câu {n} ({st/1e6:.2f}s→{en/1e6:.2f}s) đã có ảnh trên timeline, giữ nguyên")
             else:
-                keep.append(s)
-        t["segments"] = keep
-    draft["tracks"] = [t for t in draft["tracks"] if t["segments"]]
-    mats["videos"] = [v for v in mats["videos"] if v["id"] not in old]
-    for k in ("speeds", "placeholder_infos", "canvases", "sound_channel_mappings", "material_colors", "loudnesses", "vocal_separations"):
-        mats[k] = [x for x in mats.get(k, []) if x.get("id") not in drop_refs]
+                filtered.append((n, st, en))
+        intervals = filtered
+        if not intervals:
+            log("ℹ️  Tất cả khoảng thời gian đã có overlay, không cần chèn thêm.")
+            if not a.no_restart:
+                subprocess.run(["open", "-a", "CapCut"])
+            return
+    else:
+        # gỡ overlay cũ (idempotent)
+        old = {v["id"] for v in mats["videos"] if v.get("type") == "photo" and str(v.get("material_name", "")).startswith("cau_")}
+        drop_refs = set()
+        for t in draft["tracks"]:
+            keep = []
+            for s in t["segments"]:
+                if s["material_id"] in old:
+                    drop_refs.update(s.get("extra_material_refs", []))
+                else:
+                    keep.append(s)
+            t["segments"] = keep
+        draft["tracks"] = [t for t in draft["tracks"] if t["segments"]]
+        mats["videos"] = [v for v in mats["videos"] if v["id"] not in old]
+        for k in ("speeds", "placeholder_infos", "canvases", "sound_channel_mappings", "material_colors", "loudnesses", "vocal_separations"):
+            mats[k] = [x for x in mats.get(k, []) if x.get("id") not in drop_refs]
 
     main_track = next(t for t in draft["tracks"] if t["id"] == main_track["id"])
     tpl_mat = copy.deepcopy(next(v for v in mats["videos"] if v["id"] == main_track["segments"][0]["material_id"]))
@@ -249,7 +292,11 @@ def main():
                          "sub_time_range": {"duration": -1, "start": -1}, "type": 0, "width": 1920})
         vs_new.append({"child_id": mid, "parent_id": ""})
 
-    draft["tracks"].append({"id": uid(), "type": "video", "flag": 0, "attribute": 0, "name": "", "is_default_name": True, "segments": segs})
+    if existing_track is not None:
+        existing_track["segments"].extend(segs)
+        existing_track["segments"].sort(key=lambda s: s["target_timerange"]["start"])
+    else:
+        draft["tracks"].append({"id": uid(), "type": "video", "flag": 0, "attribute": 0, "name": "", "is_default_name": True, "segments": segs})
     now_us = int(time.time() * 1_000_000)
     draft["update_time"] = now_us
 

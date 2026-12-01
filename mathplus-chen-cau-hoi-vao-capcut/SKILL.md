@@ -36,7 +36,7 @@ python3 $S/insert_questions.py \
 ```
 Script sẽ: đọc Word → dựng PNG bằng Chrome headless → **đóng CapCut** (CapCut ghi đè draft nếu đang mở) → sao lưu → sửa `draft_info.json` (cả bản trong `Timelines/<id>/`), `draft_meta_info.json`, `draft_virtual_store.json` → mở lại CapCut. Chạy lại nhiều lần an toàn (overlay cũ `cau_*` được gỡ trước khi chèn).
 
-Tùy chọn: `--only 1,2` (chỉ vài câu), `--font-size 32`, `--inline-limit 150` (xếp a), b) cùng 1 dòng nếu ngắn), `--out-dir`, `--render-only` (chỉ xuất ảnh, không động tới CapCut), `--no-restart`.
+Tùy chọn: `--only 1,2` (chỉ vài câu), `--keep-existing` (giữ nguyên các overlay đã chèn, chỉ nối thêm câu mới vào đoạn chưa có ảnh), `--font-size 32`, `--inline-limit 150` (xếp a), b) cùng 1 dòng nếu ngắn), `--out-dir`, `--render-only` (chỉ xuất ảnh, không động tới CapCut), `--no-restart`.
 
 ### Bước 3 – Kiểm tra & báo cáo
 1. Xem thử overlay: `--render-only --out-dir /tmp/ov`, ghép lên 1 khung hình bằng ffmpeg (`-filter_complex overlay=0:0`) để chắc chữ không che nét viết cuối của thầy (nếu che: giảm `--font-size` hoặc `--inline-limit`).

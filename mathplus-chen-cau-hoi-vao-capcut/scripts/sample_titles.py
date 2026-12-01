@@ -23,7 +23,7 @@ def main():
     ap.add_argument("--out")
     a = ap.parse_args()
 
-    proj = a.project if os.path.isdir(a.project) else os.path.join(DRAFTS, a.project)
+    proj = a.project if os.path.exists(os.path.join(a.project, "draft_info.json")) else os.path.join(DRAFTS, a.project)
     d = json.load(open(os.path.join(proj, "draft_info.json"), encoding="utf-8"))
     vids = {v["id"]: v for v in d["materials"]["videos"]}
     track = next(t for t in d["tracks"] if t["type"] == "video" and vids.get(t["segments"][0]["material_id"], {}).get("type") != "photo")
